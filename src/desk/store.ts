@@ -440,11 +440,43 @@ export interface DeskStoreOptions {
   testHook?: (stage: "guard" | "rename") => void;
 }
 
+export const OWNERSHIP_SCHEMA = "t3code-mcp.ownership/v1";
+
+export interface OwnershipRecord {
+  thread_id: string;
+  project_id: string;
+  project: string;
+  workspace_root: string | null;
+  title: string;
+  lane: string;
+  provider: string;
+  model: string;
+  runtime_mode: string;
+  queue_entry: string;
+  owner_session_id: string | null;
+  owner_agent_id: string | null;
+  handoff_id: string | null;
+  report_protected: boolean;
+}
+
+const CONTROL_AND_BIDI = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+function cleanOwnershipText(value: string, maxLen: number): string {
+  return value.replace(CONTROL_AND_BIDI, "").slice(0, maxLen);
+}
+
+function cleanOptionalOwnershipText(value: string | null | undefined, maxLen: number): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = cleanOwnershipText(value, maxLen);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 /** The shared desk.json under one lock file. Synchronous: each change takes milliseconds. */
 export class DeskStore {
   readonly file: string;
   readonly lockFile: string;
   readonly eventsFile: string;
+  readonly ownershipFile: string;
   private readonly lockTimeoutMs: number;
   private readonly staleLockMs: number;
   private readonly platform: NodeJS.Platform;
@@ -460,6 +492,7 @@ export class DeskStore {
     this.file = join(dir, "desk.json");
     this.lockFile = join(dir, "desk.lock");
     this.eventsFile = join(dir, "events.jsonl");
+    this.ownershipFile = join(dir, "ownership.jsonl");
     this.lockTimeoutMs = opts.lockTimeoutMs ?? 5_000;
     this.staleLockMs = opts.staleLockMs ?? STALE_LOCK_MS;
     this.platform = opts.platform ?? process.platform;
@@ -529,6 +562,39 @@ export class DeskStore {
       appendFileSync(this.eventsFile, `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`);
     } catch (e) {
       console.error("launch-desk: could not write event log:", (e as Error).message);
+    }
+  }
+
+  /**
+   * Append one sanitized thread-ownership line to ownership.jsonl (never trimmed at HISTORY_LIMIT).
+   * Fail-safe: logs to stderr and returns false on I/O failure so a launched thread is never retried.
+   */
+  logOwnership(record: OwnershipRecord): boolean {
+    try {
+      this.ensureDir();
+      const entry = {
+        schema: OWNERSHIP_SCHEMA,
+        at: new Date().toISOString(),
+        thread_id: cleanOwnershipText(record.thread_id, 256),
+        project_id: cleanOwnershipText(record.project_id, 256),
+        project: cleanOwnershipText(record.project, 256),
+        workspace_root: cleanOptionalOwnershipText(record.workspace_root, 1024),
+        title: cleanOwnershipText(record.title, 256),
+        lane: cleanOwnershipText(record.lane, 256),
+        provider: cleanOwnershipText(record.provider, 128),
+        model: cleanOwnershipText(record.model, 128),
+        runtime_mode: cleanOwnershipText(record.runtime_mode, 64),
+        queue_entry: cleanOwnershipText(record.queue_entry, 128),
+        owner_session_id: cleanOptionalOwnershipText(record.owner_session_id, 512),
+        owner_agent_id: cleanOptionalOwnershipText(record.owner_agent_id, 64),
+        handoff_id: cleanOptionalOwnershipText(record.handoff_id, 256),
+        report_protected: record.report_protected === true,
+      };
+      appendFileSync(this.ownershipFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+      return true;
+    } catch (e) {
+      console.error("launch-desk: could not write ownership log:", (e as Error).message);
+      return false;
     }
   }
 
