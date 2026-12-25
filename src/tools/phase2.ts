@@ -194,6 +194,25 @@ export function registerPhase2(
           .optional()
           .describe("Permission mode (default approval-required)"),
         interactionMode: z.enum(["default", "plan"]).optional(),
+        owner_session_id: z
+          .string()
+          .max(512)
+          .optional()
+          .describe("Optional spawning session id for durable ownership tracking"),
+        owner_agent_id: z
+          .string()
+          .max(64)
+          .optional()
+          .describe("Optional spawning agent id for durable ownership tracking"),
+        handoff_id: z
+          .string()
+          .max(256)
+          .optional()
+          .describe("Optional handoff id linked to this thread"),
+        report_protected: z
+          .boolean()
+          .optional()
+          .describe("True when this thread holds an unreviewed report/deliverable that must not be auto-archived"),
       },
     },
     async (args) => {
@@ -280,6 +299,22 @@ export function registerPhase2(
           });
         }
         const warning = recordLaunch(desk, admission.entry.id, admission.claim, threadId);
+        desk.store.logOwnership({
+          thread_id: threadId,
+          project_id: project.id,
+          project: project.title,
+          workspace_root: project.workspaceRoot ?? null,
+          title,
+          lane: args.lane,
+          provider: selection.instanceId,
+          model: selection.model,
+          runtime_mode: runtimeMode,
+          queue_entry: admission.entry.id,
+          owner_session_id: args.owner_session_id ?? null,
+          owner_agent_id: args.owner_agent_id ?? null,
+          handoff_id: args.handoff_id ?? null,
+          report_protected: args.report_protected === true,
+        });
         return jsonResult({
           created: true,
           threadId,
