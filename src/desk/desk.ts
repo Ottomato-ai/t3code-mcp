@@ -1,5 +1,7 @@
 // Launch desk: at most `cap` live T3 threads across all lanes; when full, lanes queue.
 // Design: Infra/docs/superpowers/specs/2026-10-12-t3-launch-queue-design.md
+import { createHash, timingSafeEqual } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ShellSnapshot } from "../model.js";
@@ -29,7 +31,7 @@ import {
 
 /** The OttoContext lead's lane after its status tag, e.g. "(Resume) ** OttoContext". */
 export const LEAD_LANE_NAME = "** OttoContext";
-export const DEFAULT_CAP = 15;
+export const DEFAULT_CAP = 10;
 /** No new grant at or above this Host Guard commit percent (T3_LAUNCH_MEMORY_BLOCK_PERCENT). */
 export const DEFAULT_MEMORY_BLOCK_PERCENT = 85;
 export const MIN_MEMORY_BLOCK_PERCENT = 50;
@@ -59,6 +61,10 @@ export interface LaunchDeskOptions {
   shellIntervalMs?: number;
   /** Exact lead lane (T3_LAUNCH_LEAD_LANE); default: match "** OttoContext" after the status tag. */
   leadLane?: string;
+  /** Optional shared secret for launch_queue_move authentication (T3_LAUNCH_LEAD_TOKEN / _FILE). */
+  leadToken?: string;
+  /** Fail closed when lead token auth was configured but could not be loaded. */
+  leadTokenUnavailable?: boolean;
   /** No grant at or above this Host Guard commit percent (default 85). */
   memoryBlockPercent?: number;
   /** Phase 2: Host Guard headroom (extra slots). Without it the cap is `cap` (reason config). */
@@ -114,6 +120,46 @@ export function defaultDeskDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(local, "OttoSystems", "launch-desk");
 }
 
+const MAX_LEAD_TOKEN_FILE_BYTES = 4096;
+
+function sha256Digest(value: string): Buffer {
+  return createHash("sha256").update(value, "utf8").digest();
+}
+
+function readLeadTokenFromEnv(
+  env: NodeJS.ProcessEnv,
+  log: (line: string) => void,
+): { leadToken?: string; leadTokenUnavailable: boolean } {
+  const filePath = env.T3_LAUNCH_LEAD_TOKEN_FILE;
+  if (filePath !== undefined && filePath !== "") {
+    try {
+      const st = statSync(filePath);
+      if (!st.isFile() || st.size === 0 || st.size > MAX_LEAD_TOKEN_FILE_BYTES) {
+        log("launch-desk: T3_LAUNCH_LEAD_TOKEN_FILE is empty, oversized, or not a regular file; failing closed.");
+        return { leadTokenUnavailable: true };
+      }
+      const raw = readFileSync(filePath, "utf8").replace(/[\r\n]+$/, "");
+      if (raw.trim().length === 0) {
+        log("launch-desk: T3_LAUNCH_LEAD_TOKEN_FILE holds no usable token; failing closed.");
+        return { leadTokenUnavailable: true };
+      }
+      return { leadToken: raw, leadTokenUnavailable: false };
+    } catch {
+      log("launch-desk: T3_LAUNCH_LEAD_TOKEN_FILE could not be read; failing closed.");
+      return { leadTokenUnavailable: true };
+    }
+  }
+  const inline = env.T3_LAUNCH_LEAD_TOKEN;
+  if (inline !== undefined && inline !== "") {
+    if (inline.trim().length === 0) {
+      log("launch-desk: T3_LAUNCH_LEAD_TOKEN is whitespace-only; failing closed.");
+      return { leadTokenUnavailable: true };
+    }
+    return { leadToken: inline, leadTokenUnavailable: false };
+  }
+  return { leadTokenUnavailable: false };
+}
+
 export class LaunchDesk {
   readonly store: DeskStore;
   readonly cap: number;
@@ -121,8 +167,11 @@ export class LaunchDesk {
   readonly pollMs: number;
   readonly shellIntervalMs: number;
   readonly leadLane: string | undefined;
+  readonly leadTokenRequired: boolean;
+  readonly leadTokenUnavailable: boolean;
   readonly memoryBlockPercent: number;
   readonly headroomFile: string | undefined;
+  private readonly leadTokenDigest: Buffer | null;
   private readonly readHeadroom: (() => HeadroomReading) | undefined;
   private readonly readMemory: () => MemoryReading;
   private readonly now: () => number;
@@ -141,18 +190,28 @@ export class LaunchDesk {
     this.pollMs = opts.pollMs ?? 3_000;
     this.shellIntervalMs = opts.shellIntervalMs ?? SHELL_INTERVAL_MS;
     this.leadLane = opts.leadLane || undefined;
+    this.leadTokenUnavailable = Boolean(opts.leadTokenUnavailable);
+    if (opts.leadToken !== undefined && opts.leadToken.length > 0 && !this.leadTokenUnavailable) {
+      this.leadTokenDigest = sha256Digest(opts.leadToken);
+      this.leadTokenRequired = true;
+    } else {
+      this.leadTokenDigest = null;
+      this.leadTokenRequired = this.leadTokenUnavailable;
+    }
     this.readHeadroom = opts.readHeadroom;
     this.headroomFile = opts.headroomFile;
   }
 
   /**
-   * T3_LAUNCH_CAP (15), T3_LAUNCH_MEMORY_BLOCK_PERCENT (85), T3_LAUNCH_GRANT_MINUTES (10),
-   * T3_LAUNCH_DESK_DIR, T3_LAUNCH_LEAD_LANE. Host Guard files from HOST_GUARD_HOME.
+   * T3_LAUNCH_CAP (10), T3_LAUNCH_MEMORY_BLOCK_PERCENT (85), T3_LAUNCH_GRANT_MINUTES (10),
+   * T3_LAUNCH_DESK_DIR, T3_LAUNCH_LEAD_LANE, T3_LAUNCH_LEAD_TOKEN / T3_LAUNCH_LEAD_TOKEN_FILE.
+   * Host Guard files from HOST_GUARD_HOME.
    */
   static fromEnv(env: NodeJS.ProcessEnv = process.env, log: (line: string) => void = console.error): LaunchDesk {
     const headroomFile = defaultHeadroomFile(env);
     const heartbeatFile = defaultHostGuardFile(env);
     const memoryBlockPercent = envMemoryBlockPercent(env.T3_LAUNCH_MEMORY_BLOCK_PERCENT, log);
+    const leadAuth = readLeadTokenFromEnv(env, log);
     return new LaunchDesk({
       memoryBlockPercent,
       readMemory: () => readHostGuardMemory({ file: heartbeatFile, blockPercent: memoryBlockPercent }),
@@ -162,6 +221,8 @@ export class LaunchDesk {
       cap: envInt(env.T3_LAUNCH_CAP, DEFAULT_CAP),
       grantWindowMs: envInt(env.T3_LAUNCH_GRANT_MINUTES, GRANT_WINDOW_MS / 60_000) * 60_000,
       leadLane: env.T3_LAUNCH_LEAD_LANE,
+      leadToken: leadAuth.leadToken,
+      leadTokenUnavailable: leadAuth.leadTokenUnavailable,
     });
   }
 
@@ -377,11 +438,19 @@ export class LaunchDesk {
     return e;
   }
 
-  move(id: string, before: string, lane: string): { entry: DeskEntry; position: number | null } {
+  move(id: string, before: string, lane: string, leadToken?: string): { entry: DeskEntry; position: number | null } {
     if (!isLeadLane(lane, this.leadLane)) {
       throw new Error(
         `Only the OttoContext lead (${this.leadLane ? untrusted(this.leadLane) : `"(status) ${LEAD_LANE_NAME}"`}) may reorder the launch queue.`,
       );
+    }
+    if (this.leadTokenUnavailable) {
+      throw new Error("Launch queue reordering is unavailable because lead token authentication failed to load.");
+    }
+    if (this.leadTokenDigest) {
+      if (typeof leadToken !== "string" || leadToken.length === 0 || !timingSafeEqual(sha256Digest(leadToken), this.leadTokenDigest)) {
+        throw new Error("Invalid or missing lead_token for launch_queue_move.");
+      }
     }
     const out = this.store.update((state) => {
       const e = moveBefore(state, id, before, this.now());

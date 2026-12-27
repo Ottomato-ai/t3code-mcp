@@ -10,7 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerPhase1 } from "../dist/tools/phase1.js";
 import { registerPhase2 } from "../dist/tools/phase2.js";
 import { registerLaunchDesk } from "../dist/tools/desk.js";
-import { LaunchDesk, isLeadLane } from "../dist/desk/desk.js";
+import { DEFAULT_CAP, LaunchDesk, isLeadLane } from "../dist/desk/desk.js";
 import { DeskStore } from "../dist/desk/store.js";
 import { T3Error } from "../dist/client.js";
 import { fakeClient, parse, tempDir, T0 } from "./helpers.mjs";
@@ -31,6 +31,8 @@ async function setup(t, opts = {}) {
     pollMs: 20,
     shellIntervalMs: opts.shellIntervalMs ?? 0,
     leadLane: opts.leadLane,
+    leadToken: opts.leadToken,
+    leadTokenUnavailable: opts.leadTokenUnavailable,
     memoryBlockPercent: opts.memoryBlockPercent,
     readHeadroom: opts.headroom ? () => opts.headroom : undefined,
   });
@@ -675,6 +677,65 @@ test("lead lane: T3_LAUNCH_LEAD_LANE overrides with an exact match", async (t) =
   assert.equal((await call("launch_queue_move", { queue_entry: b.queue_entry, before: a.queue_entry, lane: "My Lead" })).moved, true);
 });
 
+test("launch_queue_move: leadToken authenticates lead reorder without logging or echoing secrets", async (t) => {
+  const secret = "lead-secret-token-value-123456";
+  const { call, dir } = await setup(t, { cap: 1, running: ["x"], leadToken: secret });
+  const a = await call("create_thread", create("Lane A"));
+  const b = await call("create_thread", create("Lane B"));
+
+  const missing = await call("launch_queue_move", { queue_entry: b.queue_entry, before: a.queue_entry, lane: LEAD });
+  assert.equal(missing.isError, true);
+  assert.ok(!missing.text.includes(secret), "error must never echo lead token");
+
+  const wrong = await call("launch_queue_move", { queue_entry: b.queue_entry, before: a.queue_entry, lane: LEAD, lead_token: "wrong-token" });
+  assert.equal(wrong.isError, true);
+  assert.ok(!wrong.text.includes(secret) && !wrong.text.includes("wrong-token"), "error must never echo tokens");
+
+  const wrongLane = await call("launch_queue_move", { queue_entry: b.queue_entry, before: a.queue_entry, lane: "Lane B", lead_token: secret });
+  assert.equal(wrongLane.isError, true);
+
+  const ok = await call("launch_queue_move", { queue_entry: b.queue_entry, before: a.queue_entry, lane: LEAD, lead_token: secret });
+  assert.equal(ok.moved, true);
+  assert.equal(ok.position, 1);
+
+  const events = readFileSync(join(dir, "events.jsonl"), "utf8");
+  assert.match(events, /"type":"queue_move"/);
+  assert.ok(!events.includes(secret), "events.jsonl must never log the lead token");
+});
+
+test("launch_queue_move: T3_LAUNCH_LEAD_TOKEN_FILE and empty/unreadable token fail closed", async (t) => {
+  const dir = tempDir(t);
+  const tokenFile = join(dir, "lead-token.txt");
+  const fileSecret = "file-lead-secret-987654";
+  writeFileSync(tokenFile, `${fileSecret}\n`, "utf8");
+  const fromFile = LaunchDesk.fromEnv({ T3_LAUNCH_LEAD_TOKEN_FILE: tokenFile, T3_LAUNCH_DESK_DIR: dir });
+  assert.equal(fromFile.leadTokenRequired, true);
+  assert.equal(fromFile.leadTokenUnavailable, false);
+
+  const logs = [];
+  const missingFile = LaunchDesk.fromEnv(
+    { T3_LAUNCH_LEAD_TOKEN_FILE: join(dir, "does-not-exist.txt"), T3_LAUNCH_DESK_DIR: dir },
+    (line) => logs.push(line),
+  );
+  assert.equal(missingFile.leadTokenRequired, true);
+  assert.equal(missingFile.leadTokenUnavailable, true);
+  assert.ok(logs.some((line) => /T3_LAUNCH_LEAD_TOKEN_FILE/.test(line)));
+
+  const emptyFile = join(dir, "empty-token.txt");
+  writeFileSync(emptyFile, "   \n", "utf8");
+  const fromEmptyFile = LaunchDesk.fromEnv({ T3_LAUNCH_LEAD_TOKEN_FILE: emptyFile, T3_LAUNCH_DESK_DIR: dir }, () => {});
+  assert.equal(fromEmptyFile.leadTokenUnavailable, true);
+
+  const fromWhitespaceEnv = LaunchDesk.fromEnv({ T3_LAUNCH_LEAD_TOKEN: "   ", T3_LAUNCH_DESK_DIR: dir }, () => {});
+  assert.equal(fromWhitespaceEnv.leadTokenUnavailable, true);
+
+  const { call } = await setup(t, { cap: 1, running: ["x"], leadTokenUnavailable: true });
+  const a = await call("create_thread", create("Lane A"));
+  const b = await call("create_thread", create("Lane B"));
+  const refused = await call("launch_queue_move", { queue_entry: b.queue_entry, before: a.queue_entry, lane: LEAD, lead_token: fileSecret });
+  assert.equal(refused.isError, true);
+});
+
 // ---------- ticks, memory, config ----------
 
 test("tickOnce: a stopped thread frees a slot and the next entry is granted", async (t) => {
@@ -713,12 +774,13 @@ test("fromEnv: T3_LAUNCH_CAP, T3_LAUNCH_GRANT_MINUTES and T3_LAUNCH_DESK_DIR", (
   assert.equal(d.grantWindowMs, 3 * 60_000);
   assert.equal(d.store.dir, "X:\\desk");
   assert.equal(d.shellIntervalMs, 30_000);
+  assert.equal(DEFAULT_CAP, 10);
   const def = LaunchDesk.fromEnv({ LOCALAPPDATA: "C:\\L" });
-  assert.equal(def.cap, 15);
+  assert.equal(def.cap, 10);
   assert.equal(def.grantWindowMs, 10 * 60_000);
   assert.equal(def.store.dir, join("C:\\L", "OttoSystems", "launch-desk"));
   for (const bad of ["", "abc", "-1", "2.5"]) {
-    assert.equal(LaunchDesk.fromEnv({ T3_LAUNCH_CAP: bad, LOCALAPPDATA: "C:\\L" }).cap, 15, `cap ${JSON.stringify(bad)}`);
+    assert.equal(LaunchDesk.fromEnv({ T3_LAUNCH_CAP: bad, LOCALAPPDATA: "C:\\L" }).cap, 10, `cap ${JSON.stringify(bad)}`);
   }
   assert.equal(LaunchDesk.fromEnv({ T3_LAUNCH_CAP: "0", LOCALAPPDATA: "C:\\L" }).cap, 0);
 });

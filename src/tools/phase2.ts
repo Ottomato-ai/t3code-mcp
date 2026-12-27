@@ -159,7 +159,7 @@ export function registerPhase2(
       title: "Start a new T3 thread",
       description:
         "Create a new agent thread in a project and send its first message, starting the agent. " +
-        "Gated by the launch desk: at most T3_LAUNCH_CAP (default 15) live T3 threads across all " +
+        "Gated by the launch desk: at most T3_LAUNCH_CAP (default 10) live T3 threads across all " +
         "lanes. If a slot is free and nobody waits ahead, it launches at once; otherwise it answers " +
         "queued with a queue_entry. Do not retry in a loop: call launch_wait, then call " +
         "create_thread again with queue_entry once granted. The thread runs directly in the project " +
