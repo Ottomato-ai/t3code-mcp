@@ -96,7 +96,7 @@ const capValue = (n: number | null): number | null => (n !== null && Number.isIn
 
 /**
  * Host Guard formula: effective cap = max(baseCap, live) + allowedExtra, at most hardCap and
- * the ceiling max(20, floor) (floor: T3_LAUNCH_CAP, 15 by default). allowedExtra is how many more
+ * the ceiling max(20, floor) (floor: T3_LAUNCH_CAP, 10 by default). allowedExtra is how many more
  * agents fit now and live is the record's t3.live, from the same snapshot.
  *
  * A fresh record is authoritative (2026-11-20): its baseCap is the base even below the floor,
