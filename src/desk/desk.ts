@@ -1,7 +1,7 @@
 // Launch desk: at most `cap` live T3 threads across all lanes; when full, lanes queue.
 // Design: Infra/docs/superpowers/specs/2026-10-12-t3-launch-queue-design.md
 import { createHash, timingSafeEqual } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ShellSnapshot } from "../model.js";
@@ -120,10 +120,36 @@ export function defaultDeskDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(local, "OttoSystems", "launch-desk");
 }
 
-const MAX_LEAD_TOKEN_FILE_BYTES = 4096;
+export const MAX_LEAD_TOKEN_FILE_BYTES = 4096;
 
 function sha256Digest(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
+}
+
+function readBoundedRegularFile(filePath: string, maxBytes: number): Buffer {
+  if (lstatSync(filePath).isSymbolicLink()) {
+    throw new Error("symlink refused");
+  }
+  const flags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+  const fd = openSync(filePath, flags);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) {
+      throw new Error("not a bounded regular file");
+    }
+    const buf = Buffer.alloc(maxBytes + 1);
+    let total = 0;
+    while (total < buf.length) {
+      const n = readSync(fd, buf, total, buf.length - total, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new Error("file grew past byte limit");
+    }
+    if (total === 0) throw new Error("empty file");
+    return buf.subarray(0, total);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function readLeadTokenFromEnv(
@@ -133,26 +159,21 @@ function readLeadTokenFromEnv(
   const filePath = env.T3_LAUNCH_LEAD_TOKEN_FILE;
   if (filePath !== undefined && filePath !== "") {
     try {
-      const st = statSync(filePath);
-      if (!st.isFile() || st.size === 0 || st.size > MAX_LEAD_TOKEN_FILE_BYTES) {
-        log("launch-desk: T3_LAUNCH_LEAD_TOKEN_FILE is empty, oversized, or not a regular file; failing closed.");
-        return { leadTokenUnavailable: true };
-      }
-      const raw = readFileSync(filePath, "utf8").replace(/[\r\n]+$/, "");
+      const raw = readBoundedRegularFile(filePath, MAX_LEAD_TOKEN_FILE_BYTES).toString("utf8").replace(/[\r\n]+$/, "");
       if (raw.trim().length === 0) {
         log("launch-desk: T3_LAUNCH_LEAD_TOKEN_FILE holds no usable token; failing closed.");
         return { leadTokenUnavailable: true };
       }
       return { leadToken: raw, leadTokenUnavailable: false };
     } catch {
-      log("launch-desk: T3_LAUNCH_LEAD_TOKEN_FILE could not be read; failing closed.");
+      log("launch-desk: T3_LAUNCH_LEAD_TOKEN_FILE could not be read as a bounded regular file; failing closed.");
       return { leadTokenUnavailable: true };
     }
   }
   const inline = env.T3_LAUNCH_LEAD_TOKEN;
   if (inline !== undefined && inline !== "") {
-    if (inline.trim().length === 0) {
-      log("launch-desk: T3_LAUNCH_LEAD_TOKEN is whitespace-only; failing closed.");
+    if (inline.trim().length === 0 || Buffer.byteLength(inline, "utf8") > MAX_LEAD_TOKEN_FILE_BYTES) {
+      log("launch-desk: T3_LAUNCH_LEAD_TOKEN is blank or oversized; failing closed.");
       return { leadTokenUnavailable: true };
     }
     return { leadToken: inline, leadTokenUnavailable: false };
@@ -190,8 +211,11 @@ export class LaunchDesk {
     this.pollMs = opts.pollMs ?? 3_000;
     this.shellIntervalMs = opts.shellIntervalMs ?? SHELL_INTERVAL_MS;
     this.leadLane = opts.leadLane || undefined;
-    this.leadTokenUnavailable = Boolean(opts.leadTokenUnavailable);
-    if (opts.leadToken !== undefined && opts.leadToken.length > 0 && !this.leadTokenUnavailable) {
+    const invalidExplicitToken =
+      opts.leadToken !== undefined &&
+      (opts.leadToken.trim().length === 0 || Buffer.byteLength(opts.leadToken, "utf8") > MAX_LEAD_TOKEN_FILE_BYTES);
+    this.leadTokenUnavailable = Boolean(opts.leadTokenUnavailable) || invalidExplicitToken;
+    if (opts.leadToken !== undefined && !this.leadTokenUnavailable) {
       this.leadTokenDigest = sha256Digest(opts.leadToken);
       this.leadTokenRequired = true;
     } else {
@@ -448,7 +472,12 @@ export class LaunchDesk {
       throw new Error("Launch queue reordering is unavailable because lead token authentication failed to load.");
     }
     if (this.leadTokenDigest) {
-      if (typeof leadToken !== "string" || leadToken.length === 0 || !timingSafeEqual(sha256Digest(leadToken), this.leadTokenDigest)) {
+      if (
+        typeof leadToken !== "string" ||
+        leadToken.length === 0 ||
+        Buffer.byteLength(leadToken, "utf8") > MAX_LEAD_TOKEN_FILE_BYTES ||
+        !timingSafeEqual(sha256Digest(leadToken), this.leadTokenDigest)
+      ) {
         throw new Error("Invalid or missing lead_token for launch_queue_move.");
       }
     }

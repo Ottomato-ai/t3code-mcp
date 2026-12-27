@@ -176,7 +176,7 @@ export const MUTANTS = [
   [D, `return value !== undefined && value !== "" && Number.isInteger(n) && n >= 0 ? n : fallback;`, `return value !== undefined && value !== "" && Number.isInteger(n) && n > 0 ? n : fallback;`, "envInt zero"],
   [D, `return value !== undefined && value !== "" && Number.isInteger(n) && n >= 0 ? n : fallback;`, `return value !== undefined && Number.isInteger(n) && n >= 0 ? n : fallback;`, "envInt empty"],
   [D, `    if (env.T3_LAUNCH_DESK_DIR)\n        return env.T3_LAUNCH_DESK_DIR;`, ``, "desk dir env"],
-  [D, `export const DEFAULT_CAP = 15;`, `export const DEFAULT_CAP = 16;`, "default cap"],
+  [D, `export const DEFAULT_CAP = 10;`, `export const DEFAULT_CAP = 11;`, "default cap"],
   [D, `export const SHELL_INTERVAL_MS = 30_000;`, `export const SHELL_INTERVAL_MS = 0;`, "shell interval default"],
   [D, `envInt(env.T3_LAUNCH_GRANT_MINUTES, GRANT_WINDOW_MS / 60_000) * 60_000`, `GRANT_WINDOW_MS`, "grant minutes env"],
   [D, `if (m.status !== "ok" && this.lastMemoryStatus === "ok") {`, `if (m.status !== "ok") {`, "memory log once"],

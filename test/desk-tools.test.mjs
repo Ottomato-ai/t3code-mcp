@@ -2,7 +2,7 @@
 // launch_queue, launch_cancel, launch_queue_move. In-memory MCP client, fake T3 client.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -728,6 +728,39 @@ test("launch_queue_move: T3_LAUNCH_LEAD_TOKEN_FILE and empty/unreadable token fa
 
   const fromWhitespaceEnv = LaunchDesk.fromEnv({ T3_LAUNCH_LEAD_TOKEN: "   ", T3_LAUNCH_DESK_DIR: dir }, () => {});
   assert.equal(fromWhitespaceEnv.leadTokenUnavailable, true);
+
+  const oversizedFile = join(dir, "oversized-token.txt");
+  writeFileSync(oversizedFile, "x".repeat(4097), "utf8");
+  const fromOversizedFile = LaunchDesk.fromEnv({ T3_LAUNCH_LEAD_TOKEN_FILE: oversizedFile, T3_LAUNCH_DESK_DIR: dir }, () => {});
+  assert.equal(fromOversizedFile.leadTokenUnavailable, true);
+
+  const tokenDir = join(dir, "token-dir");
+  mkdirSync(tokenDir);
+  const fromDir = LaunchDesk.fromEnv({ T3_LAUNCH_LEAD_TOKEN_FILE: tokenDir, T3_LAUNCH_DESK_DIR: dir }, () => {});
+  assert.equal(fromDir.leadTokenUnavailable, true);
+
+  const junctionPath = join(dir, "token-junction");
+  symlinkSync(tokenDir, junctionPath, "junction");
+  const fromSymlink = LaunchDesk.fromEnv({ T3_LAUNCH_LEAD_TOKEN_FILE: junctionPath, T3_LAUNCH_DESK_DIR: dir }, () => {});
+  assert.equal(fromSymlink.leadTokenUnavailable, true);
+
+  const fromOversizedEnv = LaunchDesk.fromEnv({ T3_LAUNCH_LEAD_TOKEN: "y".repeat(4097), T3_LAUNCH_DESK_DIR: dir }, () => {});
+  assert.equal(fromOversizedEnv.leadTokenUnavailable, true);
+
+  // Explicit empty or whitespace leadToken in constructor must fail closed (never fail open).
+  for (const blank of ["", "   "]) {
+    const deskBlank = new LaunchDesk({ store: new DeskStore(dir), cap: 1, leadToken: blank });
+    assert.equal(deskBlank.leadTokenRequired, true);
+    assert.equal(deskBlank.leadTokenUnavailable, true);
+  }
+
+  // End-to-end file-backed move() succeeds with the file secret and rejects wrong or oversized tokens.
+  const fileDesk = LaunchDesk.fromEnv({ T3_LAUNCH_CAP: "1", T3_LAUNCH_LEAD_TOKEN_FILE: tokenFile, T3_LAUNCH_DESK_DIR: dir });
+  const a1 = fileDesk.admit({ lane: "Lane A", projectId: "p1", project: "P", task: "t1", ned: false }, ["running-1"]);
+  const b1 = fileDesk.admit({ lane: "Lane B", projectId: "p1", project: "P", task: "t2", ned: false }, ["running-1"]);
+  assert.throws(() => fileDesk.move(b1.entry.id, a1.entry.id, LEAD, "wrong"), /lead_token/);
+  assert.throws(() => fileDesk.move(b1.entry.id, a1.entry.id, LEAD, "z".repeat(4097)), /lead_token/);
+  assert.equal(fileDesk.move(b1.entry.id, a1.entry.id, LEAD, fileSecret).position, 1);
 
   const { call } = await setup(t, { cap: 1, running: ["x"], leadTokenUnavailable: true });
   const a = await call("create_thread", create("Lane A"));

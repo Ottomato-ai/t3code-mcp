@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod/v3";
 import type { T3Client } from "../client.js";
 import { errorResult, jsonResult, relTime } from "../format.js";
-import type { Admission, LaunchDesk } from "../desk/desk.js";
+import { MAX_LEAD_TOKEN_FILE_BYTES, type Admission, type LaunchDesk } from "../desk/desk.js";
 import { runningThreadIds } from "../desk/running.js";
 import type { DeskEntry } from "../desk/store.js";
 import { UNTRUSTED_NOTE, untrusted } from "../desk/untrusted.js";
@@ -230,6 +230,7 @@ export function registerLaunchDesk(server: McpServer, getClient: () => T3Client,
         lead_token: z
           .string()
           .min(1)
+          .max(MAX_LEAD_TOKEN_FILE_BYTES)
           .optional()
           .describe("Lead authentication token when T3_LAUNCH_LEAD_TOKEN or T3_LAUNCH_LEAD_TOKEN_FILE is configured"),
       },
