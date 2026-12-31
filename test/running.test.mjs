@@ -164,3 +164,82 @@ test("V2 shell + detail end-to-end: detached thread within 30 min is excluded wh
   const ids = await resolveRunningThreadIds(client, shell);
   assert.deepEqual(ids.sort(), ["t-idle-live", "t-run"]);
 });
+
+test("hostile options (NaN, Infinity, negative) and malformed/mismatched detail fail closed safely", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const seen = [];
+  const client = {
+    async thread(id) {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      seen.push(id);
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight--;
+      if (id === "bad-null") return { snapshotSequence: 1, thread: null };
+      if (id === "bad-id") return mkDetail("other-thread", "stopped");
+      return mkDetail(id, "stopped");
+    },
+  };
+  const shell = {
+    threads: [
+      mkThread("bad-null", "ready", { synthetic: true, updatedAt: "not-a-date" }),
+      mkThread("bad-id", "ready", { synthetic: true, updatedAt: "also-not-a-date" }),
+      mkThread("ok-stop", "ready", { synthetic: true, updatedAt: iso(MIN) }),
+    ],
+  };
+
+  // NaN concurrency must NOT spawn 0 workers and fail-open; must verify with default concurrency and keep malformed/mismatched closed.
+  const nanIds = await resolveRunningThreadIds(client, shell, { concurrency: Number.NaN, maxVerify: Number.NaN });
+  assert.deepEqual(nanIds, ["bad-null", "bad-id"]);
+  assert.ok(seen.includes("ok-stop"), "NaN concurrency must still verify candidates");
+
+  // Infinity options must stay clamped to VERIFY_CONCURRENCY / MAX_DETAIL_VERIFY (never unbounded).
+  seen.length = 0;
+  maxInFlight = 0;
+  const manyThreads = Array.from({ length: 35 }, (_, i) =>
+    mkThread(`t-${i}`, "ready", { synthetic: true, updatedAt: iso((i + 1) * MIN) }),
+  );
+  const infIds = await resolveRunningThreadIds(client, { threads: manyThreads }, { concurrency: Number.POSITIVE_INFINITY, maxVerify: Number.POSITIVE_INFINITY });
+  assert.ok(maxInFlight <= 6, `concurrency must stay clamped <= 6, saw ${maxInFlight}`);
+  assert.equal(seen.length, 30, "maxVerify must stay clamped <= 30");
+  assert.equal(infIds.length, 5, "5 threads beyond MAX_DETAIL_VERIFY must fail closed");
+
+  // Negative maxVerify clamps to 0 (all synthetic candidates fail closed without calling thread()).
+  seen.length = 0;
+  const negIds = await resolveRunningThreadIds(client, shell, { concurrency: -5, maxVerify: -1 });
+  assert.equal(seen.length, 0);
+  assert.deepEqual(negIds, ["bad-null", "bad-id", "ok-stop"]);
+});
+
+test("TOCTOU: synthetic ready thread that started a new run before providerSessions attaches stays counted as live", async () => {
+  const shell = shellFromV2(
+    v2Shell([
+      v2Thread({ id: "t-starting", status: "completed", latestRunId: "r1", latestRunCompletedAt: iso(5 * MIN) }),
+      v2Thread({ id: "t-pending", status: "completed", latestRunId: "r2", latestRunCompletedAt: iso(5 * MIN) }),
+    ]),
+    { now: NOW },
+  );
+  const details = {
+    "t-starting": detailFromV2(
+      v2Detail({
+        thread: { id: "t-starting", status: "preparing", activeRunId: "r-new" },
+        runs: [v2Run({ id: "r1" }), v2Run({ id: "r-new", ordinal: 2, status: "preparing", completedAt: null })],
+        providerSessions: [],
+      }),
+      {},
+    ),
+    "t-pending": detailFromV2(
+      v2Detail({
+        thread: { id: "t-pending", status: "completed" },
+        runs: [v2Run({ id: "r2" })],
+        runtimeRequests: [{ id: "rr-1", kind: "command", status: "pending", createdAt: iso(MIN) }],
+        providerSessions: [],
+      }),
+      {},
+    ),
+  };
+  const client = { async thread(id) { return details[id]; } };
+  const ids = await resolveRunningThreadIds(client, shell);
+  assert.deepEqual(ids.sort(), ["t-pending", "t-starting"]);
+});

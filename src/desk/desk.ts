@@ -413,9 +413,16 @@ export class LaunchDesk {
   /** The 30-second tick: only calls T3 when an entry is waiting, granted or launching. */
   async tickOnce(client: ShellSource): Promise<void> {
     if (!this.store.read().entries.some(holdsQueue)) return;
-    this.lastShellAt = Date.now();
-    const shell = await client.shell();
-    this.tick(await resolveRunningThreadIds(client, shell));
+    const prevShellAt = this.lastShellAt;
+    const startedAt = Date.now();
+    this.lastShellAt = startedAt;
+    try {
+      const shell = await client.shell();
+      this.tick(await resolveRunningThreadIds(client, shell));
+    } catch (e) {
+      if (this.lastShellAt === startedAt) this.lastShellAt = prevShellAt;
+      throw e;
+    }
   }
 
   /** tickOnce, but at most once per shellIntervalMs in this process. */

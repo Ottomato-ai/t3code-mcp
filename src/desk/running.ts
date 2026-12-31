@@ -56,9 +56,19 @@ export async function resolveRunningThreadIds(
     return live.map((t) => t.id);
   }
 
-  const maxVerify = Math.max(0, Math.floor(opts.maxVerify ?? MAX_DETAIL_VERIFY));
-  const concurrency = Math.max(1, Math.floor(opts.concurrency ?? VERIFY_CONCURRENCY));
-  const sorted = [...synthetic].sort((a, b) => updatedMs(b.updatedAt) - updatedMs(a.updatedAt));
+  const maxVerify =
+    typeof opts.maxVerify === "number" && Number.isFinite(opts.maxVerify)
+      ? Math.min(MAX_DETAIL_VERIFY, Math.max(0, Math.floor(opts.maxVerify)))
+      : MAX_DETAIL_VERIFY;
+  const concurrency =
+    typeof opts.concurrency === "number" && Number.isFinite(opts.concurrency)
+      ? Math.min(VERIFY_CONCURRENCY, Math.max(1, Math.floor(opts.concurrency)))
+      : VERIFY_CONCURRENCY;
+  const sorted = [...synthetic].sort((a, b) => {
+    const ua = updatedMs(a.updatedAt);
+    const ub = updatedMs(b.updatedAt);
+    return ua === ub ? 0 : ub - ua;
+  });
   const toCheck = sorted.slice(0, maxVerify);
   const overflow = sorted.slice(maxVerify);
 
@@ -72,11 +82,18 @@ export async function resolveRunningThreadIds(
       const t = toCheck[cursor++];
       try {
         const detail = await readThread(t.id, { turnLimit: 1 });
-        if (!detail?.thread) {
+        const dt = detail?.thread;
+        if (!dt || typeof dt !== "object" || dt.id !== t.id) {
           kept.add(t.id);
           continue;
         }
-        if (!detail.thread.archivedAt && LIVE_SESSION_STATES.includes(detail.thread.session?.status ?? "")) {
+        const detailLive =
+          LIVE_SESSION_STATES.includes(dt.session?.status ?? "") ||
+          Boolean(dt.activeRunId) ||
+          dt.latestTurn?.state === "running" ||
+          dt.hasPendingApprovals === true ||
+          dt.hasPendingUserInput === true;
+        if (!dt.archivedAt && detailLive) {
           kept.add(t.id);
         }
       } catch (e) {
