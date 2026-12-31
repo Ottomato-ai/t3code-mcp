@@ -95,13 +95,21 @@ test("an actionable plan is plan-ready", () => {
 test("a run that ended inside the idle-release window holds a ready session; older is stopped", () => {
   const recent = one({ status: "completed", latestRunId: "r", latestRunCompletedAt: iso(IDLE_RELEASE_MS - MIN) });
   assert.equal(recent.session.status, "ready");
+  assert.equal(recent.session.synthetic, true);
   assert.equal(attentionOf(recent), "done");
   const old = one({ status: "completed", latestRunId: "r", latestRunCompletedAt: iso(IDLE_RELEASE_MS + MIN) });
   assert.equal(old.session.status, "stopped");
+  assert.equal(old.session.synthetic, undefined);
   assert.equal(attentionOf(old), "done");
   const interrupted = one({ status: "interrupted", latestRunId: "r", latestRunCompletedAt: iso(MIN) });
   assert.equal(interrupted.latestTurn.state, "interrupted");
   assert.equal(interrupted.session.status, "ready");
+  assert.equal(interrupted.session.synthetic, true);
+  const running = one({ status: "running", activeRunId: "r", activityRunStatus: "running", latestRunId: "r" });
+  assert.equal(running.session.synthetic, undefined);
+  const detailReady = detailFromV2(v2Detail({ runs: [v2Run()], providerSessions: [v2Session({ status: "ready" })] }), {});
+  assert.equal(detailReady.thread.session.status, "ready");
+  assert.equal(detailReady.thread.session.synthetic, undefined);
 });
 
 test("the launch desk counts active, waiting and recently idle threads, not old or failed ones", () => {

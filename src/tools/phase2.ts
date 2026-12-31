@@ -6,7 +6,7 @@ import { commands } from "../v2.js";
 import type { ModelSelection, ThreadShell } from "../model.js";
 import { errorResult, jsonResult, messageRow, relTime, truncate } from "../format.js";
 import type { LaunchDesk } from "../desk/desk.js";
-import { runningThreadIds } from "../desk/running.js";
+import { resolveRunningThreadIds } from "../desk/running.js";
 import { failLaunch, queuedResult, recordLaunch } from "./desk.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -254,6 +254,7 @@ export function registerPhase2(
         const title = args.title ?? truncate(args.message.replace(/\s+/g, " "), 60).text;
 
         const desk = getDesk();
+        const running = await resolveRunningThreadIds(client, shell);
         const admission = desk.admit(
           {
             lane: args.lane,
@@ -263,7 +264,7 @@ export function registerPhase2(
             ned: args.ned_requested === true,
             queueEntry: args.queue_entry,
           },
-          runningThreadIds(shell),
+          running,
         );
         if (admission.kind === "queued") return queuedResult(admission, "create_thread");
 
@@ -379,6 +380,11 @@ export function registerPhase2(
         let sequence = 0;
         for (const id of sessionIds) {
           sequence = (await client.dispatch(commands.detachSession(args.threadId, id))).sequence;
+        }
+        try {
+          await getDesk().tickOnce(client);
+        } catch {
+          // Best-effort immediate slot re-grant; never fail a completed stop_thread.
         }
         return jsonResult({ stopped: true, providerSessions: sessionIds.length, sequence });
       } catch (e) {

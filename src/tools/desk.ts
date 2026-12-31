@@ -3,7 +3,7 @@ import { z } from "zod/v3";
 import type { T3Client } from "../client.js";
 import { errorResult, jsonResult, relTime } from "../format.js";
 import { MAX_LEAD_TOKEN_FILE_BYTES, type Admission, type LaunchDesk } from "../desk/desk.js";
-import { runningThreadIds } from "../desk/running.js";
+import { resolveRunningThreadIds } from "../desk/running.js";
 import type { DeskEntry } from "../desk/store.js";
 import { UNTRUSTED_NOTE, untrusted } from "../desk/untrusted.js";
 
@@ -154,8 +154,9 @@ export function registerLaunchDesk(server: McpServer, getClient: () => T3Client,
     async () => {
       try {
         const desk = getDesk();
-        const shell = await getClient().shell();
-        const v = desk.view(runningThreadIds(shell));
+        const client = getClient();
+        const shell = await client.shell();
+        const v = desk.view(await resolveRunningThreadIds(client, shell));
         const row = (e: DeskEntry) => ({
           queue_entry: e.id,
           lane: untrusted(e.lane),

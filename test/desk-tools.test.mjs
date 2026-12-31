@@ -1126,3 +1126,126 @@ test("the same record gone stale: the cap is the env value again and the event h
   const caps = capEvents(s.dir);
   assert.deepEqual([caps[0].effective, caps[0].reason, "below_floor" in caps[0], "floor" in caps[0]], [12, "stale", false, false]);
 });
+
+// ---------- 2026-12-31: V2 synthetic ready threads stopped early release slots immediately ----------
+
+test("launch_queue excludes synthetic ready threads whose detail is stopped and keeps genuinely ready ones", async (t) => {
+  const { call } = await setup(t, {
+    cap: 3,
+    running: ["live-run", "stale-stopped", "live-idle"],
+    shellStatuses: { "stale-stopped": "ready", "live-idle": "ready" },
+    shellSynthetic: ["stale-stopped", "live-idle"],
+    statuses: { "live-run": "running", "stale-stopped": "stopped", "live-idle": "ready" },
+  });
+  const q = await call("launch_queue", {});
+  assert.equal(q.running, 2);
+  assert.equal(q.free, 1);
+});
+
+test("create_thread admits immediately when cap is only filled by a stopped synthetic ready thread", async (t) => {
+  const { call } = await setup(t, {
+    cap: 1,
+    running: ["stale-1"],
+    shellStatuses: { "stale-1": "ready" },
+    shellSynthetic: ["stale-1"],
+    statuses: { "stale-1": "stopped" },
+  });
+  const r = await call("create_thread", create("Lane A"));
+  assert.equal(r.created, true);
+});
+
+test("send_message resume admits immediately when stopped thread itself is still synthetic ready in shell", async (t) => {
+  const { call } = await setup(t, {
+    cap: 1,
+    running: ["th9"],
+    shellStatuses: { th9: "ready" },
+    shellSynthetic: ["th9"],
+    statuses: { th9: "stopped" },
+  });
+  const r = await call("send_message", { threadId: "th9", message: "wake up", lane: "Lane A" });
+  assert.equal(r.sent, true);
+  assert.equal(r.restarted, true);
+});
+
+test("launch_wait grants immediately once a synthetic ready thread's detail flips to stopped", async (t) => {
+  const { call, t3 } = await setup(t, {
+    cap: 1,
+    running: ["th1"],
+    shellStatuses: { th1: "ready" },
+    shellSynthetic: ["th1"],
+    statuses: { th1: "ready" },
+  });
+  const q = await call("create_thread", create("Lane A"));
+  assert.equal(q.queued, true);
+  // Shell still reports synthetic ready for 30 min, but detail now shows stopped.
+  setTimeout(() => { t3.state.statuses.th1 = "stopped"; }, 80);
+  const w = await call("launch_wait", { queue_entry: q.queue_entry, timeout_seconds: 5 });
+  assert.equal(w.state, "granted");
+});
+
+test("stop_thread triggers best-effort tickOnce to grant a waiting entry immediately without failing on tick error", async (t) => {
+  const s = await setup(t, {
+    cap: 1,
+    running: ["th1"],
+    shellStatuses: { th1: "ready" },
+    shellSynthetic: ["th1"],
+    statuses: { th1: "ready" },
+    sessionIds: { th1: ["ps-1"] },
+  });
+  const q = await s.call("create_thread", create("Lane A"));
+  assert.equal(q.queued, true);
+  const origDispatch = s.t3.dispatch;
+  s.t3.dispatch = async (cmd) => {
+    const out = await origDispatch(cmd);
+    if (cmd.type === "provider-session.detach") s.t3.state.statuses[cmd.threadId] = "stopped";
+    return out;
+  };
+  const stopped = await s.call("stop_thread", { threadId: "th1" });
+  assert.equal(stopped.stopped, true);
+  assert.equal(s.entry(q.queue_entry).state, "granted");
+
+  // If tickOnce throws, stop_thread must still succeed cleanly.
+  s.t3.state.sessionIds.th2 = ["ps-2"];
+  s.desk.tickOnce = async () => { throw new Error("desk locked"); };
+  const stopped2 = await s.call("stop_thread", { threadId: "th2" });
+  assert.equal(stopped2.stopped, true);
+});
+
+test("a failed stop_thread best-effort tickOnce does not burn the maybeTick cooldown for launch_wait", async (t) => {
+  const s = await setup(t, {
+    cap: 1,
+    running: ["th1"],
+    shellStatuses: { th1: "ready" },
+    shellSynthetic: ["th1"],
+    statuses: { th1: "ready" },
+    sessionIds: { th1: ["ps-1"] },
+    shellIntervalMs: 30_000,
+  });
+  const q = await s.call("create_thread", create("Lane A"));
+  assert.equal(q.queued, true);
+
+  // Detach succeeds, then the immediate shell() inside stop_thread's tickOnce fails once.
+  const origShell = s.t3.shell;
+  let failOnce = true;
+  s.t3.shell = async (opts) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error("transient T3 blip");
+    }
+    return origShell(opts);
+  };
+  const origDispatch = s.t3.dispatch;
+  s.t3.dispatch = async (cmd) => {
+    const out = await origDispatch(cmd);
+    if (cmd.type === "provider-session.detach") s.t3.state.statuses[cmd.threadId] = "stopped";
+    return out;
+  };
+
+  const stopped = await s.call("stop_thread", { threadId: "th1" });
+  assert.equal(stopped.stopped, true);
+  assert.equal(s.entry(q.queue_entry).state, "waiting", "failed tick did not grant yet");
+
+  // Subsequent maybeTick must NOT be suppressed for 30 s; it retries immediately and grants.
+  await s.desk.maybeTick(s.t3);
+  assert.equal(s.entry(q.queue_entry).state, "granted");
+});
