@@ -54,6 +54,10 @@ export function fakeClient(opts = {}) {
     failReadFrom: opts.failReadFrom ?? null,
     /** Shell session status per thread id (default running) and archived thread ids. */
     shellStatuses: opts.shellStatuses ?? {},
+    /** Thread ids whose shell session carries synthetic: true (V2 IDLE_RELEASE_MS heuristic). */
+    shellSynthetic: opts.shellSynthetic ?? [],
+    /** Recorded thread(id, opts) calls. */
+    threadCalls: [],
     archived: opts.archived ?? [],
     /** Shell updatedAt per thread id (default T0). */
     updatedAt: opts.updatedAt ?? {},
@@ -75,7 +79,7 @@ export function fakeClient(opts = {}) {
     },
   };
   let seq = 0;
-  const threadShell = (id, status) => ({
+  const threadShell = (id, status, synthetic = false) => ({
     id,
     projectId: "p1",
     title: `thread ${id}`,
@@ -83,7 +87,7 @@ export function fakeClient(opts = {}) {
     interactionMode: "default",
     createdAt: new Date(T0).toISOString(),
     updatedAt: new Date(T0).toISOString(),
-    session: { threadId: id, status },
+    session: { threadId: id, status, ...(synthetic ? { synthetic: true } : {}) },
   });
   const client = {
     state,
@@ -95,13 +99,14 @@ export function fakeClient(opts = {}) {
         updatedAt: new Date().toISOString(),
         projects: [state.project, state.project2],
         threads: state.running.map((id) => ({
-          ...threadShell(id, state.shellStatuses[id] ?? "running"),
+          ...threadShell(id, state.shellStatuses[id] ?? "running", state.shellSynthetic.includes(id)),
           ...(state.archived.includes(id) ? { archivedAt: new Date(T0).toISOString() } : {}),
           ...(state.updatedAt[id] ? { updatedAt: state.updatedAt[id] } : {}),
         })),
       };
     },
-    async thread(id) {
+    async thread(id, threadOpts) {
+      state.threadCalls.push({ id, opts: threadOpts ?? {} });
       const t = threadShell(id, state.statuses[id] ?? (state.running.includes(id) ? "running" : "stopped"));
       return {
         snapshotSequence: seq,

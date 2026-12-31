@@ -174,7 +174,13 @@ function sessionFromShell(t: V2ThreadShell, now: number): Session | null {
   if (t.status === "failed") return { ...base, status: "error", activeTurnId: null, lastError: t.lastError ?? null };
   const ended = Date.parse(t.latestRunCompletedAt ?? t.latestRunStartedAt ?? t.latestRunRequestedAt ?? "");
   const held = Number.isFinite(ended) && now - ended < IDLE_RELEASE_MS && turnStateOf(t.status) !== undefined;
-  return { ...base, status: held ? "ready" : "stopped", activeTurnId: null, lastError: t.lastError ?? null };
+  return {
+    ...base,
+    status: held ? "ready" : "stopped",
+    activeTurnId: null,
+    lastError: t.lastError ?? null,
+    ...(held ? { synthetic: true } : {}),
+  };
 }
 
 export function threadShellFromV2(t: V2ThreadShell, now = Date.now()): ThreadShell {

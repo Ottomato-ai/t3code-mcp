@@ -46,6 +46,8 @@ export interface Session {
   activeTurnId?: string | null;
   lastError?: unknown;
   updatedAt?: string;
+  /** True when status was synthesized from a V2 shell idle-window heuristic rather than live providerSessions. */
+  synthetic?: boolean;
 }
 
 export interface ThreadShell {

@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ShellSnapshot } from "../model.js";
 import { defaultHostGuardFile, readHostGuardMemory, type MemoryReading } from "./memory.js";
-import { runningThreadIds } from "./running.js";
+import { resolveRunningThreadIds, type ThreadDetailSource } from "./running.js";
 import { untrusted } from "./untrusted.js";
 import { decideCap, defaultHeadroomFile, readHeadroom, type CapDecision, type HeadroomReading } from "./headroom.js";
 import {
@@ -89,7 +89,7 @@ export interface AdmitRequest {
   targetThreadId?: string;
 }
 
-type ShellSource = { shell(): Promise<Pick<ShellSnapshot, "threads">> };
+type ShellSource = { shell(): Promise<Pick<ShellSnapshot, "threads">> } & ThreadDetailSource;
 
 const holdsQueue = (e: DeskEntry) => e.state === "waiting" || e.state === "granted" || e.state === "launching";
 
@@ -415,7 +415,7 @@ export class LaunchDesk {
     if (!this.store.read().entries.some(holdsQueue)) return;
     this.lastShellAt = Date.now();
     const shell = await client.shell();
-    this.tick(runningThreadIds(shell));
+    this.tick(await resolveRunningThreadIds(client, shell));
   }
 
   /** tickOnce, but at most once per shellIntervalMs in this process. */

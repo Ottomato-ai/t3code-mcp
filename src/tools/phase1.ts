@@ -13,7 +13,7 @@ import {
   threadRow,
 } from "../format.js";
 import type { LaunchDesk } from "../desk/desk.js";
-import { LIVE_SESSION_STATES, runningThreadIds } from "../desk/running.js";
+import { LIVE_SESSION_STATES, resolveRunningThreadIds } from "../desk/running.js";
 import { failLaunch, queuedResult, recordLaunch } from "./desk.js";
 
 const ATTENTION_VALUES = [
@@ -272,6 +272,7 @@ export function registerPhase1(
           const shell = await client.shell();
           const project = shell.projects.find((p) => p.id === t.projectId);
           const desk = getDesk();
+          const running = await resolveRunningThreadIds(client, shell);
           const admission = desk.admit(
             {
               lane: args.lane,
@@ -283,7 +284,7 @@ export function registerPhase1(
               kind: "resume",
               targetThreadId: t.id,
             },
-            runningThreadIds(shell),
+            running,
           );
           if (admission.kind === "queued") return queuedResult(admission, "send_message");
           gate = { desk, id: admission.entry.id, claim: admission.claim };
